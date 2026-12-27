@@ -2,6 +2,9 @@
 
 Linux system monitor in C++ and Qt 6. 
 
+<img width="1326" height="916" alt="image" src="https://github.com/user-attachments/assets/a9a5e718-4129-45d7-99da-666e9716809c" />
+
+
 ## Run the AppImage
 
     chmod +x Elve-SystemMonitor-x86_64.AppImage
