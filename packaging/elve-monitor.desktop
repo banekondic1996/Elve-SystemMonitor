@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Elve System Monitor
+Comment=Processes, performance, network and services
+Exec=elve-monitor
+Icon=elve-monitor
+Categories=System;Monitor;
+Terminal=false
+StartupWMClass=elve-monitor
