@@ -75,6 +75,8 @@ static void remember(const QJsonObject &o) {
 
 void ProcessesPage::applyLimit(int pid, int percent, std::function<void(const Result &)> done) {
     const QString current = collect::cgroupOf(pid);
+    if (current.startsWith("/no-internet"))
+        return done({1, {}, "This process is blocked from the network. Unblock it on the Network tab first."});
     QString group = current.section('/', -1);
     if (!group.startsWith("elve_")) {       // keep where it came from, to be able to undo
         group = "elve_" + QString::number(pid);

@@ -142,7 +142,15 @@ public:
     void activate() override;
     void tick() override;
     Table *table;
+    QString cgroupRoot = collect::cgroup2Root();
+    void killConnection(const QVariantMap &row, std::function<void(const Result &)> done);
+    void block(const QString &app, const QList<int> &pids, std::function<void(const Result &)> done);
+    void unblock(const QString &group, std::function<void(const Result &)> done);
 private:
+    void menu(const QVariantMap &row, const QPoint &pos);
+    void blockedDialog();
+    void updateBlocked();
+    QPushButton *blocked_;
     collect::Connections connections_;
     QLabel *status_;
     bool busy_ = false;

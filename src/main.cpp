@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
 
     QApplication app(argc, argv);
     app.setApplicationName("Elve System Monitor");
-    app.setApplicationVersion("2.1.0");
+    app.setApplicationVersion("2.2.0");
     app.setDesktopFileName("elve-monitor");
     app.setStyle(new theme::Style);
     app.setWindowIcon(QIcon(":/elve-monitor.png"));

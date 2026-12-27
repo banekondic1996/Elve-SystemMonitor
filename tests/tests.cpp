@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QMenu>
+#include <QClipboard>
 #include <QFrame>
 #include <QMessageBox>
 #include <QProcess>
@@ -286,6 +287,114 @@ private slots:
         QCOMPARE(table->model()->index(0, 1).data(Qt::ForegroundRole).value<QColor>(), QColor("#3ddc84"));
         QCOMPARE(table->model()->index(1, 1).data(Qt::ForegroundRole).value<QColor>(), QColor("#ff5c5c"));
         shot("services_colour");
+    }
+
+    // real firewall rule and sockets, against a server in its own network namespace
+    void block() {
+        if (geteuid() || !qEnvironmentVariableIsSet("NETTEST")) QSKIP("set NETTEST (needs root)");
+        const auto sh = [](const QString &c) { return QProcess::execute("sh", {"-c", c}); };
+        QCOMPARE(sh("ip netns add elvet && ip link add elvet0 type veth peer name elvet1 && ip link set elvet1 netns elvet "
+                    "&& ip addr add 10.77.1.1/24 dev elvet0 && ip link set elvet0 up && ip netns exec elvet sh -c "
+                    "'ip addr add 10.77.1.2/24 dev elvet1; ip link set elvet1 up'"), 0);
+        QProcess server, client;
+        server.start("ip", {"netns", "exec", "elvet", "python3", "-I", "-c",
+            "import socket,threading\ns=socket.socket(); s.bind(('10.77.1.2',8099)); s.listen()\n"
+            "def h(c):\n  try:\n    while True:\n      d=c.recv(1)\n      if not d: break\n      c.sendall(d)\n"
+            "  except OSError: pass\n"
+            "while True:\n  c,_=s.accept(); threading.Thread(target=h,args=(c,),daemon=True).start()\n"});
+        QTest::qWait(1000);
+        // holds one connection open, and makes a new one on each request
+        client.start("python3", {"-I", "-u", "-c",
+            "import socket,sys\nA=('10.77.1.2',8099)\nold=socket.create_connection(A,1)\nprint('ready')\n"
+            "for line in sys.stdin:\n  try:\n    if line.strip()=='old': old.sendall(b'o'); assert old.recv(1)\n"
+            "    else:\n      s=socket.create_connection(A,1); s.sendall(b'n'); assert s.recv(1); s.close()\n"
+            "    print('ok')\n  except Exception as e: print('fail')\n"});
+        const auto read = [&] {
+            for (int i = 0; i < 100 && !client.canReadLine(); ++i) QTest::qWait(50);
+            return client.readLine().trimmed();
+        };
+        const auto ask = [&](const char *what) { client.write(QByteArray(what) + "\n"); return read(); };
+        QCOMPARE(read(), QByteArray("ready"));
+        QCOMPARE(ask("old"), QByteArray("ok"));
+
+        auto *p = page<NetworkPage>(3);
+        const QString before = collect::cgroupOf(int(client.processId()));
+        const QList<int> pids = collect::appProcesses({int(client.processId())});
+        QCOMPARE(pids, QList<int>{int(client.processId())});      // other python programs stay out
+        Result res{-2, {}, {}};
+        const auto done = [&](const Result &r) { res = r; };
+        p->block("elve test.app", pids, done);
+        QTRY_VERIFY(res.code != -2);
+        QVERIFY2(res.code == 0, qPrintable(res.err));
+        QCOMPARE(collect::blocks(p->cgroupRoot).size(), 1);
+        QCOMPARE(ask("old"), QByteArray("fail"));                 // the open connection was closed
+        QCOMPARE(ask("new"), QByteArray("fail"));                 // and new ones are dropped
+        QCOMPARE(sh("iptables -C OUTPUT ! -o lo -m cgroup --path no-internet -j DROP"), 0);
+        // a CPU limit must not lift the block
+        Result limit{-2, {}, {}};
+        page<ProcessesPage>(0)->applyLimit(int(client.processId()), 20, [&](const Result &r) { limit = r; });
+        QCOMPARE(limit.code, 1);
+        w->showPage(3);
+        QTest::qWait(300);
+        shot("blocked");
+
+        res.code = -2;
+        p->unblock("app-elve_test_app", done);
+        QTRY_VERIFY(res.code != -2);
+        QVERIFY2(res.code == 0, qPrintable(res.err));
+        QCOMPARE(ask("new"), QByteArray("ok"));
+        QCOMPARE(collect::cgroupOf(int(client.processId())), before);
+        QVERIFY(!QDir(p->cgroupRoot + "/no-internet").exists());
+        QVERIFY(sh("iptables -C OUTPUT ! -o lo -m cgroup --path no-internet -j DROP 2>/dev/null") != 0);
+        client.closeWriteChannel();
+        client.waitForFinished();
+
+        // kill one connection, as the menu does
+        client.start("python3", {"-I", "-u", "-c",
+            "import socket,sys\ns=socket.create_connection(('10.77.1.2',8099),1)\nprint('ready')\n"
+            "for line in sys.stdin:\n  try:\n    s.sendall(b'o'); assert s.recv(1); print('ok')\n"
+            "  except Exception: print('fail')\n"});
+        QCOMPARE(read(), QByteArray("ready"));
+        w->showPage(3);
+        QVariantMap row;
+        const auto find = [&] {
+            for (const auto &r : p->table->rows())
+                if (r["ip"] == "10.77.1.2") row = r;
+            return !row.isEmpty();
+        };
+        QTRY_VERIFY(find());
+        QVERIFY(row["pids"].toList().contains(int(client.processId())));
+        // the right-click menu: Copy IP
+        for (int i = 0; i < p->table->model()->rowCount(); ++i) {
+            const QModelIndex at = p->table->model()->index(i, 0);
+            if (at.data().toString() != "10.77.1.2") continue;
+            QStringList entries;
+            QTimer::singleShot(300, this, [&] {
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                if (!menu) return;
+                menu->grab().save(shots + "/network_menu.png");
+                for (QAction *a : menu->actions()) {
+                    entries << a->text();
+                    if (a->text() == "Copy IP") a->trigger();
+                }
+                menu->close();
+            });
+            emit p->table->customContextMenuRequested(p->table->visualRect(at).center());
+            QCOMPARE(QGuiApplication::clipboard()->text(), "10.77.1.2");
+            QVERIFY(entries.contains("Kill Connection"));
+            QVERIFY(entries.join('|').contains("Block Network for python3"));
+            break;
+        }
+        res.code = -2;
+        p->killConnection(row, done);
+        QTRY_VERIFY(res.code != -2);
+        QVERIFY2(res.code == 0, qPrintable(res.err));
+        QCOMPARE(ask("old"), QByteArray("fail"));
+        client.kill();
+        client.waitForFinished();
+        server.kill();
+        server.waitForFinished();
+        sh("ip netns del elvet; ip link del elvet0 2>/dev/null");
     }
 
     void startup() {

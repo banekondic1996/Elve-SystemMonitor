@@ -104,6 +104,13 @@ struct Limit { QString group; int percent = 0; QList<int> pids; };
 QVector<Limit> limits(const QString &root = "/sys/fs/cgroup");
 QString cgroupOf(int pid);                    // path below the cgroup root, e.g. "/user.slice/x"
 
+// Network blocks are cgroups no-internet/<app>; a firewall rule drops what no-internet sends.
+QString cgroup2Root();                        // /sys/fs/cgroup, or .../unified on hybrid systems
+QString blockName(const QString &app);        // the app name as a cgroup name
+struct Block { QString name; QList<int> pids; };
+QVector<Block> blocks(const QString &root);
+QList<int> appProcesses(const QList<int> &seeds);   // everything that belongs to the same app
+
 // cron: [(line index, schedule, command)] without comments and variables
 struct CronJob { int line; QString schedule, command; };
 QVector<CronJob> cronJobs(const QStringList &lines);

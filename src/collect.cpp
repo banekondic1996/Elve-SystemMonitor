@@ -1,6 +1,7 @@
 #include "collect.h"
 
 #include <QDateTime>
+#include <algorithm>
 #include <QDir>
 #include <QFileInfo>
 #include <QDirIterator>
@@ -422,7 +423,8 @@ static QString endpointHost(const QString &s) {
 
 Rows parseSs(const QString &text) {
     static const QRegularExpression app("users:\\(\\(\"([^\"]+)\""), sent("\\bbytes_(?:sent|acked):(\\d+)"),
-        received("\\bbytes_received:(\\d+)");
+        received("\\bbytes_received:(\\d+)"),
+        pid("pid=(\\d+)");
     Rows rows;
     bool skip = true;
     for (const QString &line : text.split('\n')) {
@@ -442,7 +444,11 @@ Rows parseSs(const QString &text) {
         const auto a = app.match(line);
         skip = false;
         rows << QVariantMap{{"socket", p[0] + p[4] + p[5]}, {"ip", ip}, {"tcp", p[0] == "tcp"},
-                            {"app", a.hasMatch() ? a.captured(1) : "unknown"}, {"tx", 0ULL}, {"rx", 0ULL}};
+                            {"app", a.hasMatch() ? a.captured(1) : "unknown"}, {"tx", 0ULL}, {"rx", 0ULL},
+                            {"local", p[4]}, {"peer", p[5]}};
+        QVariantList pids;
+        for (auto it = pid.globalMatch(line); it.hasNext();) pids << it.next().captured(1).toInt();
+        rows.last()["pids"] = pids;
     }
     return rows;
 }
@@ -457,6 +463,11 @@ Rows Connections::update(const QString &out, qint64 nowMs) {
         g["key"] = key;
         g["ip"] = s["ip"];
         g["app"] = s["app"];
+        QVariantList pids = g.value("pids").toList();
+        for (const QVariant &p : s["pids"].toList())
+            if (!pids.contains(p)) pids << p;
+        g["pids"] = pids;
+        g["sockets"] = g.value("sockets").toStringList() << s["local"].toString() + " " + s["peer"].toString();
         if (!s["tcp"].toBool()) continue;            // no byte counters for UDP
         const QString sock = s["socket"].toString();
         const quint64 tx = s["tx"].toULongLong(), rx = s["rx"].toULongLong();
@@ -564,6 +575,62 @@ QString cgroupOf(int pid) {
     for (const QString &line : readFile(QString("/proc/%1/cgroup").arg(pid)).split('\n'))
         if (line.startsWith("0::")) return line.mid(3);
     return {};
+}
+
+QString cgroup2Root() {
+    return QFile::exists("/sys/fs/cgroup/cgroup.controllers") ? "/sys/fs/cgroup" : "/sys/fs/cgroup/unified";
+}
+
+QString blockName(const QString &app) {
+    static const QRegularExpression other("[^A-Za-z0-9_-]");
+    return "app-" + QString(app).replace(other, "_").left(60);
+}
+
+QVector<Block> blocks(const QString &root) {
+    QVector<Block> out;
+    const QString base = root + "/no-internet";
+    for (const QString &name : QDir(base).entryList({"app-*"}, QDir::Dirs)) {
+        Block b;
+        b.name = name;
+        for (const QString &p : words(readFile(base + "/" + name + "/cgroup.procs"))) b.pids << p.toInt();
+        out << b;
+    }
+    return out;
+}
+
+QList<int> appProcesses(const QList<int> &seeds) {
+    // programs that run many unrelated things: only the process itself and its children belong together
+    static const QRegularExpression shared("/(python[\\d.]*|bash|sh|dash|zsh|fish|node|java|ruby[\\d.]*|perl)$");
+    const auto exe = [](int pid) { return QFileInfo(QString("/proc/%1/exe").arg(pid)).symLinkTarget(); };
+    const auto owner = [](int pid) { return QFileInfo(QString("/proc/%1").arg(pid)).ownerId(); };
+    QHash<int, int> parent;
+    for (const QString &d : QDir("/proc").entryList(QDir::Dirs)) {
+        const int pid = d.toInt();
+        if (pid <= 1) continue;
+        const QString stat = readFile("/proc/" + d + "/stat");
+        parent[pid] = words(stat.mid(stat.lastIndexOf(')') + 2)).value(1).toInt();
+    }
+    QSet<int> found;
+    for (int pid : seeds) {
+        if (!parent.contains(pid)) continue;
+        found << pid;
+        const QString program = exe(pid);
+        if (program.isEmpty() || shared.match(program).hasMatch()) continue;
+        for (auto it = parent.constBegin(); it != parent.constEnd(); ++it)
+            if (owner(it.key()) == owner(pid) && exe(it.key()) == program) found << it.key();
+    }
+    for (bool more = true; more;) {                    // and whatever they started
+        more = false;
+        for (auto it = parent.constBegin(); it != parent.constEnd(); ++it)
+            if (!found.contains(it.key()) && found.contains(it.value())) {
+                found << it.key();
+                more = true;
+            }
+    }
+    found.remove(int(getpid()));
+    QList<int> out(found.begin(), found.end());
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 QVector<CronJob> cronJobs(const QStringList &lines) {
