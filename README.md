@@ -36,5 +36,9 @@ Tests: add `-DELVE_TESTS=ON`, then run `QT_QPA_PLATFORM=offscreen build/elve-tes
 - `protocols/ext-background-effect-v1.xml` sets the blur capability to 1, as wayland-protocols 1.46
   does. Version 1.45 says 0, which makes blur silently unavailable.
 - Network upload/download is measured for TCP only; UDP rows show "—".
+- Network tab: right-click to copy an IP, close an app's connections (`ss -K`), or block an app. A block
+  moves its processes into the cgroup `no-internet/app-<name>` and drops that group's traffic with
+  iptables (or nftables). It ends on reboot, and a newly started copy of the app is not blocked.
+- Processes: Ctrl+click and Shift+click select several, which Kill ends at once.
 - CPU limits need cgroup v2. They are cgroups named `elve_<pid>`.
 - Settings: `~/.config/elve-monitor/config.json`; window size and open tab: `window.json` next to it.
