@@ -71,7 +71,7 @@ public:
 private:
     void build();
     void menu(const QVariantMap &row, const QPoint &pos);
-    void kill(const QVariantMap &row);
+    void kill(const collect::Rows &rows);
     void limitDialog(const QVariantMap &row);
     void limitsDialog();
     QLineEdit *search_;

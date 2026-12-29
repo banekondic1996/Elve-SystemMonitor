@@ -10,12 +10,13 @@
 #include <cstdlib>
 
 struct ChartDef { const char *key, *title, *color, *unit; double max; };
-static const ChartDef CHARTS[] = {
+static const ChartDef CHARTS[] = {             // shown in this order, three to a row
     {"cpu", "CPU Usage", "#00e0a4", "%", 100}, {"memory", "Memory Usage", "#1593ff", "%", 100},
+    {"gpu", "GPU Usage", "#ffd000", "%", 100},
+    {"read", "Disk Read", "#00d45a", "MB/s", 0}, {"write", "Disk Write", "#ff6a00", "MB/s", 0},
+    {"temp", "Temperature", "#ff2d3f", "°C", 100},
     {"down", "Network Download", "#d63cff", "KB/s", 0}, {"up", "Network Upload", "#ff8c00", "KB/s", 0},
-    {"temp", "Temperature", "#ff2d3f", "°C", 100}, {"gpu", "GPU Usage", "#ffd000", "%", 100},
-    {"disk", "Disk Usage", "#00d0ff", "%", 100}, {"read", "Disk Read", "#00d45a", "MB/s", 0},
-    {"write", "Disk Write", "#ff6a00", "MB/s", 0}};
+    {"disk", "Disk Usage", "#00d0ff", "%", 100}};
 
 static QString uptime() {
     const qlonglong up = collect::readFile("/proc/uptime").section(' ', 0, 0).toDouble();
@@ -213,10 +214,10 @@ PerformancePage::PerformancePage(Context &ctx) : Page(ctx, "Performance") {
     grid->setSpacing(10);
     int n = 0;
     for (const ChartDef &d : CHARTS) {
-        auto *c = new Chart(d.title, &ctx.data.history[d.key], QColor(d.color), d.unit, d.max, true);
+        auto *c = new Chart(d.title, &ctx.data.history[d.key], QColor(d.color), d.unit, d.max, true, 140);
         const QString key = d.key;
         connect(c, &Chart::clicked, this, [this, key] { expand(key); });
-        grid->addWidget(c, n / 2, n % 2);
+        grid->addWidget(c, n / 3, n % 3);
         charts << c;
         ++n;
     }

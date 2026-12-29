@@ -125,6 +125,8 @@ ProcessesPage::ProcessesPage(Context &ctx) : Page(ctx, "Processes") {
     killButton = new QPushButton("Kill Selected Process");
     killButton->setObjectName("danger");
     killButton->setEnabled(false);
+    killButton->ensurePolished();
+    killButton->setMinimumWidth(killButton->sizeHint().width());     // the label changes, the width does not
     connect(killButton, &QPushButton::clicked, this, [this] { killSelected(); });
     top->addWidget(killButton);
     box->addLayout(top);
@@ -156,9 +158,14 @@ void ProcessesPage::build() {      // recreate the table when the optional colum
     widths << 80 << 90;
     delete table;
     table = new Table(cols, "pid", 2, Qt::DescendingOrder, widths);
+    table->setSelectionMode(QAbstractItemView::ExtendedSelection);     // Ctrl and Shift pick several
     table->setColumnHidden(4, true);          // "CPU limit", shown once a process has one
     table->filter(search_->text());
-    table->onSelection([this] { killButton->setEnabled(!table->current().isEmpty()); });
+    table->onSelection([this] {
+        const int n = table->selected().size();
+        killButton->setEnabled(n > 0);
+        killButton->setText(n > 1 ? QString("Kill %1 Processes").arg(n) : QString("Kill Selected Process"));
+    });
     table->onMenu([this](const QVariantMap &row, const QPoint &pos) { menu(row, pos); });
     box->addWidget(table);
 }
@@ -199,7 +206,13 @@ void ProcessesPage::menu(const QVariantMap &row, const QPoint &pos) {
     QString group = collect::cgroupOf(pid).section('/', -1);
     if (!group.startsWith("elve_")) group.clear();
     QMenu m(this);
-    m.addAction("Kill Process", this, [this, row] { kill(row); });
+    const collect::Rows chosen = table->selected();
+    if (chosen.size() > 1) {            // the other entries only make sense for one process
+        m.addAction(QString("Kill %1 Processes").arg(chosen.size()), this, [this, chosen] { kill(chosen); });
+        m.exec(pos);
+        return;
+    }
+    m.addAction("Kill Process", this, [this, row] { kill(collect::Rows{row}); });
     m.addSeparator();
     m.addAction(group.isEmpty() ? "Limit CPU…" : "Change CPU Limit…", this, [this, row] { limitDialog(row); });
     if (!group.isEmpty())
@@ -265,21 +278,41 @@ void ProcessesPage::openLocation(const QVariantMap &row) {
 }
 
 void ProcessesPage::killSelected() {
-    const QVariantMap row = table->current();
-    if (!row.isEmpty()) kill(row);
+    const collect::Rows rows = table->selected();
+    if (!rows.isEmpty()) kill(rows);
 }
 
-void ProcessesPage::kill(const QVariantMap &row) {
-    const int pid = row["pid"].toInt();
-    const QString warning = pid == getpid() ? "\n\nThis is the monitor itself." : "";
-    if (!confirm(this, QString("Kill process %1 (%2)?%3").arg(pid).arg(row["name"].toString(), warning))) return;
-    if (::kill(pid, SIGKILL) == 0) return tick();
-    if (errno != EPERM) {
-        QMessageBox::warning(this, "Failed", strerror(errno));
-        return;
+void ProcessesPage::kill(const collect::Rows &rows) {
+    QStringList names;
+    bool self = false;
+    for (const QVariantMap &r : rows) {
+        names << QString("%1 (%2)").arg(r["name"].toString(), r["pid"].toString());
+        self |= r["pid"].toInt() == getpid();
     }
-    ctx.runner.privileged({"kill", "-9", QString::number(pid)}, this, [this, pid](const Result &r) {
-        if (report(this, r, QString("Process %1 terminated.").arg(pid))) tick();
+    const int more = names.size() - 12;
+    if (more > 0) names = names.mid(0, 12) << QString("and %1 more").arg(more);
+    const QString question = rows.size() == 1
+        ? QString("Kill process %1?").arg(names.first())
+        : QString("Kill these %1 processes?\n\n%2").arg(rows.size()).arg(names.join('\n'));
+    if (!confirm(this, question + (self ? "\n\nThis includes the monitor itself." : ""))) return;
+
+    QStringList denied, failed;                 // other users' processes need root, asked for once
+    for (const QVariantMap &r : rows) {
+        const int pid = r["pid"].toInt();
+        if (pid == getpid() || ::kill(pid, SIGKILL) == 0 || errno == ESRCH) continue;
+        if (errno == EPERM) denied << QString::number(pid);
+        else failed << QString("%1: %2").arg(pid).arg(strerror(errno));
+    }
+    if (!failed.isEmpty()) QMessageBox::warning(this, "Failed", failed.join('\n'));
+    const auto finish = [this, self] {
+        if (self) ::kill(getpid(), SIGKILL);        // last, so the others are not left behind
+        tick();
+    };
+    if (denied.isEmpty()) return finish();
+    ctx.runner.privileged(QStringList{"kill", "-9"} + denied, this, [this, denied, finish](const Result &r) {
+        report(this, r, denied.size() == 1 ? QString("Process %1 terminated.").arg(denied.first())
+                                           : QString("%1 processes terminated.").arg(denied.size()));
+        finish();
     });
 }
 

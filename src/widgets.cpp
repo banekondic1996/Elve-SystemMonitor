@@ -8,7 +8,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollBar>
-#include <QStyledItemDelegate>
+#include <QSet>
 
 QString fmtBytes(double n) {
     static const char *units[] = {"B", "KB", "MB", "GB", "TB"};
@@ -212,28 +212,6 @@ QVariant Model::data(const QModelIndex &i, int role) const {
     return {};
 }
 
-namespace {
-class RowHover : public QStyledItemDelegate {      // lightens the whole row under the pointer
-public:
-    explicit RowHover(const Table *table) : QStyledItemDelegate(const_cast<Table *>(table)), table_(table) {}
-    void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override {
-        QStyledItemDelegate::paint(p, o, i);
-        if (i.row() == table_->hoveredRow() && !(o.state & QStyle::State_Selected))
-            p->fillRect(o.rect, theme::isDark() ? QColor(255, 255, 255, 22) : QColor(0, 0, 0, 18));
-    }
-private:
-    const Table *table_;
-};
-}
-
-bool Table::viewportEvent(QEvent *e) {
-    if (e->type() == QEvent::MouseMove || e->type() == QEvent::Leave) {
-        hoverY_ = e->type() == QEvent::Leave ? -1 : qRound(static_cast<QMouseEvent *>(e)->position().y());
-        viewport()->update();
-    }
-    return QTableView::viewportEvent(e);
-}
-
 Table::Table(const QVector<Column> &columns, const QString &key, int sort, Qt::SortOrder order,
              const QVector<int> &widths) : key_(key) {
     model_.columns = columns;
@@ -244,8 +222,7 @@ Table::Table(const QVector<Column> &columns, const QString &key, int sort, Qt::S
     setModel(&proxy_);
     setSortingEnabled(true);
     sortByColumn(sort, order);
-    setItemDelegate(new RowHover(this));
-    setMouseTracking(true);
+    viewport()->setAttribute(Qt::WA_Hover, false);      // no repaints while the pointer moves over a list
     setSelectionBehavior(SelectRows);
     setSelectionMode(SingleSelection);
     setEditTriggers(NoEditTriggers);
@@ -266,24 +243,40 @@ QVariantMap Table::current() const {
     return sel.isEmpty() ? QVariantMap() : model_.rows[proxy_.mapToSource(sel.first()).row()];
 }
 
+collect::Rows Table::selected() const {
+    collect::Rows out;
+    for (const QModelIndex &i : selectionModel()->selectedRows()) out << model_.rows[proxy_.mapToSource(i).row()];
+    return out;
+}
+
+// The row under the mouse. A click outside the selection moves the selection there.
 QVariantMap Table::rowAt(const QPoint &pos) {
     const QModelIndex i = indexAt(pos);
     if (!i.isValid()) return {};
-    selectRow(i.row());
-    return current();
+    if (!selectionModel()->isRowSelected(i.row(), {}))
+        selectionModel()->setCurrentIndex(i, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    return model_.rows[proxy_.mapToSource(i).row()];
 }
 
 void Table::setRows(const collect::Rows &rows) {
-    const QVariant keep = current().value(key_);
+    QSet<QString> keep;
+    for (const QVariantMap &r : selected()) keep << r.value(key_).toString();
+    const QModelIndex old = currentIndex();
+    const QString at = old.isValid() ? model_.rows[proxy_.mapToSource(old).row()].value(key_).toString() : QString();
     const int scroll = verticalScrollBar()->value();
     model_.reset(rows);
-    if (keep.isValid()) {
-        for (int i = 0; i < proxy_.rowCount(); ++i)
-            if (model_.rows[proxy_.mapToSource(proxy_.index(i, 0)).row()].value(key_) == keep) {
-                selectRow(i);
-                break;
-            }
+    // not selectRow(): while Ctrl is held down it would toggle instead of select
+    QItemSelection again;
+    QModelIndex now;
+    for (int i = 0; i < proxy_.rowCount(); ++i) {
+        const QModelIndex index = proxy_.index(i, 0);
+        const QString key = model_.rows[proxy_.mapToSource(index).row()].value(key_).toString();
+        if (keep.contains(key)) again.select(index, index);
+        if (key == at) now = index;
     }
+    if (now.isValid()) selectionModel()->setCurrentIndex(now, QItemSelectionModel::NoUpdate);   // for Shift+click
+    if (!again.isEmpty())
+        selectionModel()->select(again, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     verticalScrollBar()->setValue(scroll);
 }
 

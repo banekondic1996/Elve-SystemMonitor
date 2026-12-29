@@ -258,18 +258,53 @@ private slots:
         w->showPage(0);
         p->tick();
         QVERIFY(p->table->isColumnHidden(4));                 // nothing is limited
-        const QPoint at(200, p->table->rowViewportPosition(3) + 10);
-        QMouseEvent move(QEvent::MouseMove, at, p->table->viewport()->mapToGlobal(at), Qt::NoButton, Qt::NoButton,
-                         Qt::NoModifier);
-        QApplication::sendEvent(p->table->viewport(), &move);
-        QCOMPARE(p->table->hoveredRow(), 3);
+        // moving the pointer over a list must not redraw it: a list of its own, so no refresh interferes
+        struct Paints : QObject {
+            int n = 0;
+            bool eventFilter(QObject *, QEvent *e) override { n += e->type() == QEvent::Paint; return false; }
+        } paints;
+        Table list({{"Name", "name", {}, {}, {}}}, "name", 0, Qt::AscendingOrder, {300});
+        QVector<QVariantMap> rows;
+        for (int i = 0; i < 20; ++i) rows << QVariantMap{{"name", QString("row %1").arg(i, 2)}};
+        list.setRows(rows);
+        list.resize(400, 500);
+        list.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&list));
+        const auto over = [&](int row) { return list.viewport()->mapToGlobal(QPoint(100, list.rowViewportPosition(row) + 10)); };
+        for (const char *theme : {"dark", "light", "dark"}) {       // a restyle must not switch hovering back on
+            w->ctx.settings.theme = theme;
+            theme::apply(w->ctx.settings);
+            QCursor::setPos(over(1));
+            QTest::qWait(300);
+            list.viewport()->installEventFilter(&paints);
+            paints.n = 0;
+            for (int row = 2; row < 12; ++row) {
+                QCursor::setPos(over(row));
+                QTest::qWait(30);
+            }
+            list.viewport()->removeEventFilter(&paints);
+            qInfo() << theme << "repaints while moving:" << paints.n;
+            QCOMPARE(paints.n, 0);
+        }
+        // control: with hovering switched on the same moves do repaint, so the zeros above mean something
+        list.viewport()->setAttribute(Qt::WA_Hover, true);
+        QCursor::setPos(over(1));
+        QTest::qWait(300);
+        list.viewport()->installEventFilter(&paints);
+        paints.n = 0;
+        for (int row = 2; row < 12; ++row) {
+            QCursor::setPos(over(row));
+            QTest::qWait(30);
+        }
+        list.viewport()->removeEventFilter(&paints);
+        qInfo() << "control repaints:" << paints.n;
+        QVERIFY(paints.n > 0);
+        list.close();
         auto *search = p->findChild<QLineEdit *>();
         QVERIFY(search->isClearButtonEnabled());
-        shot("hover");
         search->setText("kworker");
         QTest::qWait(600);                  // the clear button fades in
-        QApplication::sendEvent(p->table->viewport(), &move);
-        shot("hover_clear");
+        shot("search_clear");
         search->clear();
         auto *logs = page<LogsPage>(8);
         w->showPage(8);
@@ -395,6 +430,68 @@ private slots:
         server.kill();
         server.waitForFinished();
         sh("ip netns del elvet; ip link del elvet0 2>/dev/null");
+    }
+
+    void multiKill() {
+        QProcess a, b, c;
+        for (QProcess *p : {&a, &b, &c}) {
+            p->start("sleep", {"60"});
+            QVERIFY(p->waitForStarted());
+        }
+        w->showPage(0);
+        auto *page0 = page<ProcessesPage>(0);
+        Table *table = page0->table;
+        page0->findChild<QLineEdit *>()->setText("sleep");
+        page0->tick();
+        const auto rowOf = [&](const QProcess &p) {
+            for (int i = 0; i < table->model()->rowCount(); ++i)
+                if (table->model()->index(i, 0).data().toLongLong() == p.processId()) return i;
+            return -1;
+        };
+        const auto click = [&](const QProcess &p, Qt::KeyboardModifiers keys) {
+            const QPoint at = table->visualRect(table->model()->index(rowOf(p), 1)).center();
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, keys, at);
+        };
+        QVERIFY(rowOf(a) >= 0 && rowOf(b) >= 0 && rowOf(c) >= 0);
+        click(a, Qt::NoModifier);
+        QCOMPARE(page0->killButton->text(), "Kill Selected Process");
+        click(b, Qt::ControlModifier);
+        QCOMPARE(table->selected().size(), 2);
+        QCOMPARE(page0->killButton->text(), "Kill 2 Processes");
+        QVERIFY(page0->killButton->sizeHint().width() <= page0->killButton->minimumWidth());
+        page0->tick();                                        // a refresh keeps them all
+        page0->tick();
+        QCOMPARE(table->selected().size(), 2);
+        click(b, Qt::ControlModifier);                        // Ctrl again takes one out
+        QCOMPARE(table->selected().size(), 1);
+        click(b, Qt::ControlModifier);
+        shot("multi_select");
+        QTest::mouseClick(page0->killButton, Qt::LeftButton);
+        QTRY_COMPARE(a.state(), QProcess::NotRunning);
+        QTRY_COMPARE(b.state(), QProcess::NotRunning);
+        QCOMPARE(c.state(), QProcess::Running);               // not selected
+        c.kill();
+        c.waitForFinished();
+        page0->findChild<QLineEdit *>()->clear();
+    }
+
+    void graphGrid() {
+        w->showPage(1);
+        auto *perf = page<PerformancePage>(1);
+        perf->collapse();
+        const QStringList order{"CPU Usage", "Memory Usage", "GPU Usage", "Disk Read", "Disk Write", "Temperature",
+                                "Network Download", "Network Upload", "Disk Usage"};
+        QCOMPARE(perf->charts.size(), 9);
+        for (const QSize &size : {QSize(1200, 800), QSize(1000, 600)}) {
+            w->resize(size);
+            QTest::qWait(200);
+            for (int i = 0; i < 9; ++i) {
+                QCOMPARE(perf->charts[i]->title, order[i]);
+                QCOMPARE(perf->charts[i]->y(), perf->charts[i / 3 * 3]->y());        // same row
+                QCOMPARE(perf->charts[i]->x(), perf->charts[i % 3]->x());            // same column
+            }
+            shot(size.width() > 1100 ? "grid" : "grid_small");
+        }
     }
 
     void startup() {

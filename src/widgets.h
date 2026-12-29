@@ -87,18 +87,15 @@ public:
     void setRows(const collect::Rows &rows);
     const collect::Rows &rows() const { return model_.rows; }
     QVariantMap current() const;
+    collect::Rows selected() const;           // several with SingleSelection turned off
     QVariantMap rowAt(const QPoint &pos);
     void filter(const QString &text) { proxy_.setFilterFixedString(text); }
     void onSelection(std::function<void()> f);
     void onMenu(std::function<void(const QVariantMap &, const QPoint &)> f);
-    int hoveredRow() const { return hoverY_ < 0 ? -1 : QTableView::rowAt(hoverY_); }
-protected:
-    bool viewportEvent(QEvent *) override;
 private:
     Model model_;
     QSortFilterProxyModel proxy_;
     QString key_;
-    int hoverY_ = -1;       // kept as a position, so it stays right across refreshes and scrolling
 };
 
 QLabel *heading(const QString &text);
